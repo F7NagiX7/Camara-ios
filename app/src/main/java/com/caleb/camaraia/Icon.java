@@ -9,7 +9,8 @@ import android.view.View;
 
 /** Iconos dibujados, para que se vean iguales en cualquier celular. */
 final class Icon extends View {
-    static final int FLASH = 0, CHEVRON = 1, FLIP = 2, FILTERS = 3;
+    static final int FLASH = 0, CHEVRON = 1, FLIP = 2, FILTERS = 3, LIVE = 4, TIMER = 5,
+            EXPOSURE = 6, ASPECT = 7, PAUSE = 8;
     private final int type;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean off, on;
@@ -17,7 +18,7 @@ final class Icon extends View {
     Icon(Context context, int type) {
         super(context);
         this.type = type;
-        off = type == FLASH;
+        off = type == FLASH || type == LIVE;
     }
 
     void state(boolean on, boolean off) {
@@ -69,6 +70,33 @@ final class Icon extends View {
             path.lineTo(30 * u, 48 * u);
             path.close();
             c.drawPath(path, p);
+        } else if (type == LIVE) {
+            c.drawCircle(50 * u, 50 * u, 8 * u, p);
+            c.drawCircle(50 * u, 50 * u, 20 * u, p);
+            p.setStyle(Paint.Style.FILL);
+            for (int i = 0; i < 24; i++) {
+                double a = Math.PI * i / 12;
+                c.drawCircle(50 * u + 31 * u * (float) Math.cos(a),
+                        50 * u + 31 * u * (float) Math.sin(a), 2 * u, p);
+            }
+            if (off) c.drawLine(24 * u, 24 * u, 76 * u, 76 * u, p);
+        } else if (type == TIMER) {
+            c.drawArc(24 * u, 24 * u, 76 * u, 76 * u, -90, 300, false, p);
+            c.drawLine(50 * u, 50 * u, 37 * u, 37 * u, p);
+        } else if (type == EXPOSURE) {
+            c.drawLine(36 * u, 40 * u, 64 * u, 40 * u, p);
+            c.drawLine(50 * u, 26 * u, 50 * u, 54 * u, p);
+            c.drawLine(36 * u, 69 * u, 64 * u, 69 * u, p);
+        } else if (type == ASPECT) {
+            float[][] k = {{24, 30, 1, 1}, {76, 30, -1, 1}, {24, 70, 1, -1}, {76, 70, -1, -1}};
+            for (float[] q : k) {
+                c.drawLine(q[0] * u, q[1] * u, (q[0] + 12 * q[2]) * u, q[1] * u, p);
+                c.drawLine(q[0] * u, q[1] * u, q[0] * u, (q[1] + 12 * q[3]) * u, p);
+            }
+        } else if (type == PAUSE) {
+            p.setStrokeWidth(9 * u);
+            c.drawLine(40 * u, 34 * u, 40 * u, 66 * u, p);
+            c.drawLine(60 * u, 34 * u, 60 * u, 66 * u, p);
         } else {
             c.drawCircle(50 * u, 40 * u, 17 * u, p);
             c.drawCircle(40 * u, 58 * u, 17 * u, p);

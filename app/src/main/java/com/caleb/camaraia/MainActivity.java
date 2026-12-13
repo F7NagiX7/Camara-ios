@@ -75,7 +75,7 @@ import java.util.Locale;
 public class MainActivity extends ComponentActivity {
     private static final int PERMISSION = 2, AUDIO = 3;
     private static final int TIMELAPSE = 0, SLOW = 1, VIDEO = 2, PHOTO = 3, PORTRAIT = 4, PANO = 5;
-    private static final String[] NAMES = {"TIME-LAPSE", "CÁMARA LENTA", "VÍDEO", "FOTO", "RETRATO", "PANORÁMICA"};
+    private static final String[] NAMES = {"TIME-LAPSE", "CÁMARA LENTA", "VIDEO", "FOTO", "RETRATO", "PANO"};
     private static final int YELLOW = Color.rgb(255, 214, 10);
 
     private static final int GLASS = 0x66000000;
@@ -85,13 +85,16 @@ public class MainActivity extends ComponentActivity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final TextView[] modes = new TextView[NAMES.length];
-    private final TextView[] zoomPills = new TextView[3];
-    private final float[] zoomValues = {0.5f, 1f, 2f};
+    private final TextView[] zoomPills = new TextView[4];
+    private final float[] zoomValues = {0.5f, 1f, 2f, 3f};
     private PreviewView preview;
     private ImageView thumb;
-    private TextView status, countdown, timerItem, ratioItem, gridItem, styleItem, flashItem,
-            exposureItem, styleName, clock, quality;
-    private Icon flash, chevron, filters;
+    private TextView status, countdown, timerLabel, ratioLabel, styleName, clock, quality;
+    private Icon live, pause, flashIcon, liveIcon, timerIcon;
+    private View snap;
+    private boolean liveOn, paused;
+    private Recording liveClip;
+    private Icon flash, chevron;
     private ZoomWheel wheel;
     private HorizontalScrollView modeScroll, filterScroll;
     private LinearLayout filterRow, zoomRow;
@@ -158,8 +161,8 @@ public class MainActivity extends ComponentActivity {
         chevron = new Icon(this, Icon.CHEVRON);
         chevron.setBackground(circle(DARK));
         root.addView(chevron, at(30, 30, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 13, 0, 0));
-        filters = new Icon(this, Icon.FILTERS);
-        root.addView(filters, at(48, 48, Gravity.TOP | Gravity.END, 0, 4, 10, 0));
+        live = new Icon(this, Icon.LIVE);
+        root.addView(live, at(48, 48, Gravity.TOP | Gravity.END, 0, 4, 10, 0));
         clock = text("00:00:00", 20, Color.WHITE);
         clock.setTypeface(Typeface.MONOSPACE);
         clock.setVisibility(View.GONE);
@@ -172,9 +175,11 @@ public class MainActivity extends ComponentActivity {
 
         // Zoom: tocar los círculos o deslizar sobre ellos abre la rueda
         zoomRow = new LinearLayout(this);
-        for (int i = 0; i < 3; i++) {
+        zoomRow.setBackground(rounded(0x40000000, 22));
+        zoomRow.setPadding(dp(2), dp(2), dp(2), dp(2));
+        for (int i = 0; i < 4; i++) {
             final float value = zoomValues[i];
-            zoomPills[i] = text(i == 0 ? "0,5" : i == 1 ? "1×" : "2", 13, Color.WHITE);
+            zoomPills[i] = text(i == 1 ? "1×" : ZoomWheel.label(value), 13, Color.WHITE);
             zoomPills[i].setBackground(circle(GLASS));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(38), dp(38));
             p.setMargins(dp(3), 0, dp(3), 0);
@@ -195,6 +200,8 @@ public class MainActivity extends ComponentActivity {
         for (int i = 0; i < NAMES.length; i++) {
             final int m = i;
             modes[i] = text(NAMES[i], 13, Color.WHITE);
+            modes[i].setTypeface(Typeface.create("sans-serif-condensed", Typeface.NORMAL));
+            modes[i].setLetterSpacing(0.04f);
             modes[i].setSingleLine(true);
             modes[i].setPadding(dp(12), 0, dp(12), 0);
             modes[i].setOnClickListener(v -> setMode(m));
@@ -223,6 +230,26 @@ public class MainActivity extends ComponentActivity {
         flip = flipIcon;
         root.addView(flip, at(50, 50, Gravity.BOTTOM | Gravity.END, 0, 0, 24, 43));
 
+        pause = new Icon(this, Icon.PAUSE);
+        pause.setBackground(circle(GLASS));
+        pause.setVisibility(View.GONE);
+        root.addView(pause, at(56, 56, Gravity.BOTTOM | Gravity.START, 32, 0, 0, 40));
+        snap = new View(this);
+        GradientDrawable snapRing = circle(Color.WHITE);
+        snapRing.setStroke(dp(5), 0xff5a5a5e);
+        snap.setBackground(snapRing);
+        snap.setVisibility(View.GONE);
+        root.addView(snap, at(56, 56, Gravity.BOTTOM | Gravity.END, 0, 0, 32, 40));
+        pause.setOnClickListener(v -> {
+            if (recording == null) return;
+            paused = !paused;
+            if (paused) recording.pause();
+            else recording.resume();
+            pause.setAlpha(1f);
+            clock.setAlpha(paused ? 0.5f : 1f);
+        });
+        snap.setOnClickListener(v -> snapshot());
+
         // Filtros en miniaturas sobre el disparador
         styleName = text("", 13, Color.BLACK);
         styleName.setBackground(rounded(Color.WHITE, 4));
@@ -243,7 +270,7 @@ public class MainActivity extends ComponentActivity {
 
         flash.setOnClickListener(v -> nextFlash());
         chevron.setOnClickListener(v -> showMenu(menu.getVisibility() != View.VISIBLE));
-        filters.setOnClickListener(v -> showFilters(filterScroll.getVisibility() != View.VISIBLE));
+        live.setOnClickListener(v -> toggleLive());
         shutter.setOnClickListener(v -> press());
         flip.setOnClickListener(v -> {
             if (busy || recording != null || panorama != null) return;
@@ -303,43 +330,44 @@ public class MainActivity extends ComponentActivity {
     private void buildMenu(FrameLayout root) {
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(Color.BLACK);
+        GradientDrawable panel = rounded(0xd92c2c2e, 36);
+        panel.setStroke(1, 0x55ffffff);
+        menu.setBackground(panel);
+        menu.setPadding(dp(8), dp(14), dp(8), dp(10));
         exposure = new SeekBar(this);
         exposure.setVisibility(View.GONE);
         menu.addView(exposure);
-        LinearLayout row = new LinearLayout(this);
-        flashItem = item(row, "Flash\nNo");
-        ratioItem = item(row, "4:3");
-        exposureItem = item(row, "±\nExp.");
-        timerItem = item(row, "Timer\nNo");
-        gridItem = item(row, "Rejilla\nNo");
-        styleItem = item(row, "Filtros");
-        menu.addView(row);
-        menu.setVisibility(View.GONE);
-        root.addView(menu, at(-1, -2, Gravity.BOTTOM, 0, 0, 0, 114));
-
-        flashItem.setOnClickListener(v -> nextFlash());
-        timerItem.setOnClickListener(v -> {
+        LinearLayout first = new LinearLayout(this), second = new LinearLayout(this);
+        flashIcon = new Icon(this, Icon.FLASH);
+        liveIcon = new Icon(this, Icon.LIVE);
+        timerIcon = new Icon(this, Icon.TIMER);
+        Icon exposureIcon = new Icon(this, Icon.EXPOSURE);
+        Icon styleIcon = new Icon(this, Icon.FILTERS);
+        Icon ratioIcon = new Icon(this, Icon.ASPECT);
+        option(first, flashIcon, "FLASH", v -> nextFlash());
+        option(first, liveIcon, "LIVE", v -> toggleLive());
+        timerLabel = option(first, timerIcon, "TIMER", v -> {
             timer = timer == 0 ? 3 : timer == 3 ? 10 : 0;
-            timerItem.setText("Timer\n" + (timer == 0 ? "No" : timer + " s"));
+            timerLabel.setText(timer == 0 ? "TIMER" : timer + " S");
+            timerIcon.state(timer != 0, false);
         });
-        ratioItem.setOnClickListener(v -> {
-            if (busy || recording != null || panorama != null) return;
-            wide = !wide;
-            ratioItem.setText(wide ? "16:9" : "4:3");
-            startCamera();
-        });
-        gridItem.setOnClickListener(v -> {
-            boolean on = grid.getVisibility() != View.VISIBLE;
-            grid.setVisibility(on ? View.VISIBLE : View.GONE);
-            gridItem.setText("Rejilla\n" + (on ? "Sí" : "No"));
-        });
-        exposureItem.setOnClickListener(v -> exposure.setVisibility(
+        option(second, exposureIcon, "EXPOSICIÓN", v -> exposure.setVisibility(
                 exposure.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
-        styleItem.setOnClickListener(v -> {
+        option(second, styleIcon, "ESTILOS", v -> {
             showMenu(false);
             showFilters(true);
         });
+        ratioLabel = option(second, ratioIcon, "4:3", v -> {
+            if (busy || recording != null || panorama != null) return;
+            wide = !wide;
+            ratioLabel.setText(wide ? "16:9" : "4:3");
+            startCamera();
+        });
+        menu.addView(first);
+        menu.addView(second);
+        menu.setVisibility(View.GONE);
+        root.addView(menu, at(-1, -2, Gravity.BOTTOM, 14, 0, 14, 16));
+
         exposure.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -354,6 +382,67 @@ public class MainActivity extends ComponentActivity {
             @Override
             public void onStopTrackingTouch(SeekBar bar) { }
         });
+    }
+
+    private TextView option(LinearLayout row, Icon icon, String name, View.OnClickListener action) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        column.setPadding(0, dp(8), 0, dp(8));
+        icon.setBackground(circle(0x80000000));
+        column.addView(icon, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        TextView label = text(name, 11, Color.WHITE);
+        label.setPadding(0, dp(6), 0, 0);
+        column.addView(label);
+        icon.setOnClickListener(action);
+        row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        return label;
+    }
+
+    private void toggleLive() {
+        if (busy || recording != null || panorama != null) return;
+        if (mode != PHOTO) {
+            status.setText("Live solo funciona en FOTO");
+            return;
+        }
+        liveOn = !liveOn;
+        live.state(liveOn, !liveOn);
+        liveIcon.state(liveOn, !liveOn);
+        status.setText(liveOn ? "LIVE" : "");
+        startCamera();
+    }
+
+    /** Foto mientras se graba, si el celular lo permite. */
+    private void snapshot() {
+        if (capture == null) return;
+        ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(
+                getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                imageValues("foto")).build();
+        capture.takePicture(options, getMainExecutor(), new ImageCapture.OnImageSavedCallback() {
+            @Override
+            public void onImageSaved(ImageCapture.OutputFileResults results) {
+                status.setText("Foto guardada");
+            }
+
+            @Override
+            public void onError(ImageCaptureException e) {
+                status.setText("No pude tomar la foto");
+            }
+        });
+    }
+
+    /** Pantalla de grabación: solo quedan pausa, detener, foto, zoom y contador. */
+    private void recordingUi(boolean on) {
+        int normal = on ? View.GONE : View.VISIBLE;
+        modeScroll.setVisibility(normal);
+        thumb.setVisibility(normal);
+        flip.setVisibility(normal);
+        quality.setVisibility(normal);
+        flash.setVisibility(normal);
+        pause.setVisibility(on ? View.VISIBLE : View.GONE);
+        snap.setVisibility(on && capture != null ? View.VISIBLE : View.GONE);
+        clock.setAlpha(1f);
+        paused = false;
     }
 
     private void showMenu(boolean show) {
@@ -428,15 +517,6 @@ public class MainActivity extends ComponentActivity {
         });
     }
 
-    private TextView item(LinearLayout row, String value) {
-        TextView t = text(value, 12, Color.WHITE);
-        t.setBackground(rounded(0x40ffffff, 20));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(64), 1);
-        p.setMargins(dp(4), dp(4), dp(4), dp(4));
-        row.addView(t, p);
-        return t;
-    }
-
     private GradientDrawable glass(int radius) {
         GradientDrawable d = rounded(GLASS, radius);
         d.setStroke(1, 0x55ffffff);
@@ -454,10 +534,8 @@ public class MainActivity extends ComponentActivity {
         flashMode = flashMode == ImageCapture.FLASH_MODE_OFF ? ImageCapture.FLASH_MODE_ON
                 : flashMode == ImageCapture.FLASH_MODE_ON ? ImageCapture.FLASH_MODE_AUTO
                 : ImageCapture.FLASH_MODE_OFF;
-        String name = flashMode == ImageCapture.FLASH_MODE_ON ? "Sí"
-                : flashMode == ImageCapture.FLASH_MODE_AUTO ? "Auto" : "No";
-        flashItem.setText("Flash\n" + name);
-        flash.state(flashMode == ImageCapture.FLASH_MODE_ON, flashMode == ImageCapture.FLASH_MODE_OFF);
+                        flash.state(flashMode == ImageCapture.FLASH_MODE_ON, flashMode == ImageCapture.FLASH_MODE_OFF);
+        flashIcon.state(flashMode == ImageCapture.FLASH_MODE_ON, flashMode == ImageCapture.FLASH_MODE_OFF);
         if (capture != null) capture.setFlashMode(flashMode);
         torch(recording != null);
     }
@@ -483,7 +561,6 @@ public class MainActivity extends ComponentActivity {
         Paint paint = new Paint();
         if (shown != 0) paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix(shown)));
         preview.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
-        filters.state(shown != 0, false);
     }
 
     private boolean isVideo() {
@@ -506,7 +583,7 @@ public class MainActivity extends ComponentActivity {
         applyStylePreview();
         core.setColor(isVideo() ? Color.RED : Color.WHITE);
         chevron.setVisibility(isVideo() ? View.GONE : View.VISIBLE);
-        filters.setVisibility(mode == PHOTO || mode == PORTRAIT ? View.VISIBLE : View.GONE);
+        live.setVisibility(mode == PHOTO ? View.VISIBLE : View.GONE);
         clock.setVisibility(isVideo() ? View.VISIBLE : View.GONE);
         clock.setText("00:00:00");
         quality.setVisibility(isVideo() ? View.VISIBLE : View.GONE);
@@ -632,11 +709,11 @@ public class MainActivity extends ComponentActivity {
         if (z == null) return;
         float r = Math.max(z.getMinZoomRatio(), Math.min(z.getMaxZoomRatio(), ratio));
         camera.getCameraControl().setZoomRatio(r);
-        int active = r < 1 ? 0 : r < 2 ? 1 : 2;
-        for (int i = 0; i < 3; i++) zoomPills[i].setTextColor(i == active ? YELLOW : Color.WHITE);
-        zoomPills[active].setText(ZoomWheel.label(r) + "×");
-        for (int i = 0; i < 3; i++)
-            if (i != active) zoomPills[i].setText(i == 0 ? "0,5" : i == 1 ? "1" : "2");
+        int active = r < 1 ? 0 : r < 2 ? 1 : r < 3 ? 2 : 3;
+        for (int k = 0; k < 4; k++) {
+            zoomPills[k].setTextColor(k == active ? YELLOW : Color.WHITE);
+            zoomPills[k].setText(k == active ? ZoomWheel.label(r) + "×" : ZoomWheel.label(zoomValues[k]));
+        }
         zoomPills[0].setVisibility(z.getMinZoomRatio() < 1 ? View.VISIBLE : View.GONE);
     }
 
@@ -661,13 +738,33 @@ public class MainActivity extends ComponentActivity {
                             lowEnd ? Quality.SD : Quality.HD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build();
                     video = VideoCapture.withOutput(recorder);
-                    camera = provider.bindToLifecycle(this, lens, p, video);
+                    ImageCapture still = new ImageCapture.Builder().setResolutionSelector(ratio).build();
+                    try {
+                        camera = provider.bindToLifecycle(this, lens, p, video, still);
+                        capture = still;
+                    } catch (IllegalArgumentException unsupported) {
+                        camera = provider.bindToLifecycle(this, lens, p, video);
+                    }
                 } else {
                     capture = new ImageCapture.Builder()
                             .setResolutionSelector(ratio)
                             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                             .setFlashMode(flashMode).build();
-                    camera = provider.bindToLifecycle(this, lens, p, capture);
+                    if (liveOn && mode == PHOTO) {
+                        VideoCapture<Recorder> clip = VideoCapture.withOutput(new Recorder.Builder()
+                                .setQualitySelector(QualitySelector.from(Quality.SD,
+                                        FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build());
+                        try {
+                            camera = provider.bindToLifecycle(this, lens, p, capture, clip);
+                            video = clip;
+                        } catch (IllegalArgumentException unsupported) {
+                            liveOn = false;
+                            live.state(false, true);
+                            liveIcon.state(false, true);
+                            status.setText("Tu celular no permite Live");
+                            camera = provider.bindToLifecycle(this, lens, p, capture);
+                        }
+                    } else camera = provider.bindToLifecycle(this, lens, p, capture);
                 }
                 zoom(1f);
                 ExposureState state = camera.getCameraInfo().getExposureState();
@@ -697,6 +794,7 @@ public class MainActivity extends ComponentActivity {
             return;
         }
         setBusy(true);
+        if (liveOn && mode == PHOTO && video != null) recordLive();
         preview.animate().alpha(0.2f).setDuration(60)
                 .withEndAction(() -> preview.animate().alpha(1f).setDuration(120));
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(
@@ -719,6 +817,21 @@ public class MainActivity extends ComponentActivity {
                 status.setText("No pude tomar la foto");
             }
         });
+    }
+
+    private void recordLive() {
+        if (liveClip != null) return;
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Video.Media.DISPLAY_NAME, "live_" + System.currentTimeMillis() + ".mp4");
+        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CamaraIA");
+        Recording clip = video.getOutput().prepareRecording(this, new MediaStoreOutputOptions.Builder(
+                getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                .setContentValues(values).build()).start(getMainExecutor(), event -> {
+            if (event instanceof VideoRecordEvent.Finalize) liveClip = null;
+        });
+        liveClip = clip;
+        preview.postDelayed(clip::stop, 2000);
     }
 
     private void setBusy(boolean value) {
@@ -774,6 +887,7 @@ public class MainActivity extends ComponentActivity {
         core.setCornerRadius(dp(8));
         core.setShape(GradientDrawable.RECTANGLE);
         torch(true);
+        recordingUi(true);
         recording = pending.start(getMainExecutor(), event -> {
             if (event instanceof VideoRecordEvent.Status) {
                 long sec = event.getRecordingStats().getRecordedDurationNanos() / 1_000_000_000L;
@@ -783,6 +897,7 @@ public class MainActivity extends ComponentActivity {
                 VideoRecordEvent.Finalize end = (VideoRecordEvent.Finalize) event;
                 recording = null;
                 clock.setBackground(null);
+                recordingUi(false);
                 core.setShape(GradientDrawable.OVAL);
                 torch(false);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
