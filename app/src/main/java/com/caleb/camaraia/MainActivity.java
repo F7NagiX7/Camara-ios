@@ -72,7 +72,8 @@ public class MainActivity extends ComponentActivity {
     private static final int VIDEO = 0, PHOTO = 1, PORTRAIT = 2;
     private static final int YELLOW = Color.rgb(255, 214, 10);
 
-    private static final int GLASS = 0x73303033;
+    private static final int GLASS = 0x66000000;
+    private static final int DARK = 0xff1c1c1e;
     private static final String[] STYLES = {"Normal", "Vívido", "Cálido", "Frío", "B/N"};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -85,6 +86,7 @@ public class MainActivity extends ComponentActivity {
     private LinearLayout menu;
     private SeekBar exposure;
     private View shutter, flip, grid, focusBox;
+    private LinearLayout modeRow;
     private GradientDrawable core;
     private ImageCapture capture;
     private Camera camera;
@@ -113,7 +115,7 @@ public class MainActivity extends ComponentActivity {
         preview.setScaleType(PreviewView.ScaleType.FIT_CENTER);
         FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(-1, -1);
         pp.topMargin = dp(56);
-        pp.bottomMargin = dp(150);
+        pp.bottomMargin = dp(160);
         root.addView(preview, pp);
         grid = new View(this) {
             private final Paint paint = new Paint();
@@ -140,13 +142,12 @@ public class MainActivity extends ComponentActivity {
 
         // Arriba: flash, estado y menú
         flash = text("⚡", 18, Color.WHITE);
-        flash.setBackground(glass(22));
         root.addView(flash, at(44, 44, Gravity.TOP | Gravity.START, 16, 8, 0, 0));
         status = text("", 13, YELLOW);
-        root.addView(status, at(-1, 44, Gravity.TOP, 68, 8, 68, 0));
-        menuButton = text("⠿", 20, Color.WHITE);
-        menuButton.setBackground(glass(22));
-        root.addView(menuButton, at(44, 44, Gravity.TOP | Gravity.END, 0, 8, 16, 0));
+        root.addView(status, at(-1, 24, Gravity.TOP, 16, 60, 16, 0));
+        menuButton = text("⌃", 18, Color.WHITE);
+        menuButton.setBackground(circle(DARK));
+        root.addView(menuButton, at(30, 30, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 13, 0, 0));
 
         // Zoom
         LinearLayout zooms = new LinearLayout(this);
@@ -161,39 +162,38 @@ public class MainActivity extends ComponentActivity {
             zooms.addView(zoomPills[i], p);
             zoomPills[i].setOnClickListener(v -> zoom(value));
         }
-        root.addView(zooms, at(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 164));
+        root.addView(zooms, at(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 170));
 
-        // Disparador
-        shutter = new View(this);
-        GradientDrawable ring = circle(GLASS);
-        ring.setStroke(dp(3), 0xccffffff);
-        LayerDrawable shape = new LayerDrawable(new android.graphics.drawable.Drawable[]{ring, core = circle(Color.WHITE)});
-        shape.setLayerInset(1, dp(7), dp(7), dp(7), dp(7));
-        shutter.setBackground(shape);
-        root.addView(shutter, at(76, 76, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 76));
-
-        // Abajo: miniatura redonda, selector de modos y cambio de cámara
-        thumb = new ImageView(this);
-        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setBackground(circle(GLASS));
-        thumb.setClipToOutline(true);
-        root.addView(thumb, at(48, 48, Gravity.BOTTOM | Gravity.START, 16, 0, 0, 16));
-        LinearLayout row = new LinearLayout(this);
-        row.setBackground(glass(24));
-        row.setPadding(dp(4), dp(4), dp(4), dp(4));
+        // Modos en texto, con el elegido siempre al centro
+        modeRow = new LinearLayout(this);
         String[] names = {"VIDEO", "FOTO", "RETRATO"};
         for (int i = 0; i < 3; i++) {
             final int m = i;
-            modes[i] = text(names[i], 11, i == mode ? YELLOW : Color.WHITE);
+            modes[i] = text(names[i], 13, Color.WHITE);
             modes[i].setOnClickListener(v -> setMode(m));
-            row.addView(modes[i], new LinearLayout.LayoutParams(dp(68), -1));
+            modeRow.addView(modes[i], new LinearLayout.LayoutParams(dp(86), -1));
         }
         highlightMode();
-        root.addView(row, at(-2, 48, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 16));
-        TextView flipText = text("⟲", 24, Color.WHITE);
-        flipText.setBackground(circle(GLASS));
+        root.addView(modeRow, at(-2, 36, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 118));
+
+        // Disparador: aro blanco y centro sólido
+        shutter = new View(this);
+        GradientDrawable ring = circle(Color.TRANSPARENT);
+        ring.setStroke(dp(4), Color.WHITE);
+        LayerDrawable shape = new LayerDrawable(new android.graphics.drawable.Drawable[]{ring, core = circle(Color.WHITE)});
+        shape.setLayerInset(1, dp(7), dp(7), dp(7), dp(7));
+        shutter.setBackground(shape);
+        root.addView(shutter, at(76, 76, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 30));
+
+        thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumb.setBackground(rounded(DARK, 8));
+        thumb.setClipToOutline(true);
+        root.addView(thumb, at(52, 52, Gravity.BOTTOM | Gravity.START, 24, 0, 0, 42));
+        TextView flipText = text("⟲", 26, Color.WHITE);
+        flipText.setBackground(circle(DARK));
         flip = flipText;
-        root.addView(flip, at(48, 48, Gravity.BOTTOM | Gravity.END, 0, 0, 16, 16));
+        root.addView(flip, at(52, 52, Gravity.BOTTOM | Gravity.END, 0, 0, 24, 42));
 
         buildMenu(root);
         setContentView(root);
@@ -368,10 +368,8 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void highlightMode() {
-        for (int i = 0; i < 3; i++) {
-            modes[i].setTextColor(i == mode ? YELLOW : Color.WHITE);
-            modes[i].setBackground(i == mode ? rounded(0x50ffffff, 20) : null);
-        }
+        for (int i = 0; i < 3; i++) modes[i].setTextColor(i == mode ? YELLOW : Color.WHITE);
+        modeRow.animate().translationX(dp(86) * (1 - mode)).setDuration(200);
     }
 
     private void setMode(int value) {
