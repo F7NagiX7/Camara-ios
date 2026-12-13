@@ -21,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Size;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -30,6 +31,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -64,29 +66,39 @@ import com.google.mlkit.vision.segmentation.Segmentation;
 import com.google.mlkit.vision.segmentation.Segmenter;
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
 
 public class MainActivity extends ComponentActivity {
     private static final int PERMISSION = 2, AUDIO = 3;
-    private static final int VIDEO = 0, PHOTO = 1, PORTRAIT = 2;
+    private static final int TIMELAPSE = 0, SLOW = 1, VIDEO = 2, PHOTO = 3, PORTRAIT = 4, PANO = 5;
+    private static final String[] NAMES = {"TIME-LAPSE", "CÁMARA LENTA", "VÍDEO", "FOTO", "RETRATO", "PANORÁMICA"};
     private static final int YELLOW = Color.rgb(255, 214, 10);
 
     private static final int GLASS = 0x66000000;
     private static final int DARK = 0xff1c1c1e;
-    private static final String[] STYLES = {"Normal", "Vívido", "Cálido", "Frío", "B/N"};
+    private static final String[] STYLES = {"ORIGINAL", "VÍVIDO", "VÍVIDO CÁLIDO", "VÍVIDO FRÍO",
+            "DRAMÁTICO", "DRAMÁTICO CÁLIDO", "DRAMÁTICO FRÍO", "MONO", "PLATA", "NOIR"};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final TextView[] modes = new TextView[3];
+    private final TextView[] modes = new TextView[NAMES.length];
     private final TextView[] zoomPills = new TextView[3];
     private final float[] zoomValues = {0.5f, 1f, 2f};
     private PreviewView preview;
     private ImageView thumb;
-    private TextView flash, status, countdown, menuButton, timerItem, ratioItem, gridItem, styleItem, flashItem;
+    private TextView status, countdown, timerItem, ratioItem, gridItem, styleItem, flashItem,
+            exposureItem, styleName, clock, quality;
+    private Icon flash, chevron, filters;
+    private ZoomWheel wheel;
+    private HorizontalScrollView modeScroll, filterScroll;
+    private LinearLayout filterRow, zoomRow;
+    private Panorama panorama;
     private LinearLayout menu;
     private SeekBar exposure;
     private View shutter, flip, grid, focusBox;
-    private LinearLayout modeRow;
     private GradientDrawable core;
     private ImageCapture capture;
     private Camera camera;
@@ -140,41 +152,57 @@ public class MainActivity extends ComponentActivity {
         countdown = text("", 90, Color.WHITE);
         root.addView(countdown, new FrameLayout.LayoutParams(-1, -1));
 
-        // Arriba: flash, estado y menú
-        flash = text("⚡", 18, Color.WHITE);
-        root.addView(flash, at(44, 44, Gravity.TOP | Gravity.START, 16, 8, 0, 0));
+        // Barra superior
+        flash = new Icon(this, Icon.FLASH);
+        root.addView(flash, at(48, 48, Gravity.TOP | Gravity.START, 10, 4, 0, 0));
+        chevron = new Icon(this, Icon.CHEVRON);
+        chevron.setBackground(circle(DARK));
+        root.addView(chevron, at(30, 30, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 13, 0, 0));
+        filters = new Icon(this, Icon.FILTERS);
+        root.addView(filters, at(48, 48, Gravity.TOP | Gravity.END, 0, 4, 10, 0));
+        clock = text("00:00:00", 20, Color.WHITE);
+        clock.setTypeface(Typeface.MONOSPACE);
+        clock.setVisibility(View.GONE);
+        root.addView(clock, at(130, 30, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 13, 0, 0));
+        quality = text("", 13, Color.WHITE);
+        quality.setVisibility(View.GONE);
+        root.addView(quality, at(90, 48, Gravity.TOP | Gravity.END, 0, 4, 8, 0));
         status = text("", 13, YELLOW);
         root.addView(status, at(-1, 24, Gravity.TOP, 16, 60, 16, 0));
-        menuButton = text("⌃", 18, Color.WHITE);
-        menuButton.setBackground(circle(DARK));
-        root.addView(menuButton, at(30, 30, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 13, 0, 0));
 
-        // Zoom
-        LinearLayout zooms = new LinearLayout(this);
-        zooms.setPadding(dp(2), dp(2), dp(2), dp(2));
-        String[] labels = {".5", "1×", "2"};
+        // Zoom: tocar los círculos o deslizar sobre ellos abre la rueda
+        zoomRow = new LinearLayout(this);
         for (int i = 0; i < 3; i++) {
             final float value = zoomValues[i];
-            zoomPills[i] = text(labels[i], 13, Color.WHITE);
+            zoomPills[i] = text(i == 0 ? "0,5" : i == 1 ? "1×" : "2", 13, Color.WHITE);
             zoomPills[i].setBackground(circle(GLASS));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(38), dp(38));
             p.setMargins(dp(3), 0, dp(3), 0);
-            zooms.addView(zoomPills[i], p);
-            zoomPills[i].setOnClickListener(v -> zoom(value));
+            zoomRow.addView(zoomPills[i], p);
+            dragZoom(zoomPills[i], value);
         }
-        root.addView(zooms, at(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 170));
+        root.addView(zoomRow, at(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 170));
+        wheel = new ZoomWheel(this);
+        wheel.setVisibility(View.GONE);
+        root.addView(wheel, at(-1, 110, Gravity.BOTTOM, 0, 0, 0, 158));
 
-        // Modos en texto, con el elegido siempre al centro
-        modeRow = new LinearLayout(this);
-        String[] names = {"VIDEO", "FOTO", "RETRATO"};
-        for (int i = 0; i < 3; i++) {
+        // Carrusel de modos: el elegido queda siempre al centro
+        modeScroll = new HorizontalScrollView(this);
+        modeScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout modeRow = new LinearLayout(this);
+        int half = getResources().getDisplayMetrics().widthPixels / 2;
+        modeRow.setPadding(half, 0, half, 0);
+        for (int i = 0; i < NAMES.length; i++) {
             final int m = i;
-            modes[i] = text(names[i], 13, Color.WHITE);
+            modes[i] = text(NAMES[i], 13, Color.WHITE);
+            modes[i].setSingleLine(true);
+            modes[i].setPadding(dp(12), 0, dp(12), 0);
             modes[i].setOnClickListener(v -> setMode(m));
-            modeRow.addView(modes[i], new LinearLayout.LayoutParams(dp(86), -1));
+            modeRow.addView(modes[i], new LinearLayout.LayoutParams(-2, dp(36)));
         }
-        highlightMode();
-        root.addView(modeRow, at(-2, 36, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 118));
+        modeScroll.addView(modeRow);
+        root.addView(modeScroll, at(-1, 36, Gravity.BOTTOM, 0, 0, 0, 118));
+        modeScroll.post(this::highlightMode);
 
         // Disparador: aro blanco y centro sólido
         shutter = new View(this);
@@ -187,24 +215,40 @@ public class MainActivity extends ComponentActivity {
 
         thumb = new ImageView(this);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setBackground(rounded(DARK, 8));
+        thumb.setBackground(rounded(DARK, 6));
         thumb.setClipToOutline(true);
-        root.addView(thumb, at(52, 52, Gravity.BOTTOM | Gravity.START, 24, 0, 0, 42));
-        TextView flipText = text("⟲", 26, Color.WHITE);
-        flipText.setBackground(circle(DARK));
-        flip = flipText;
-        root.addView(flip, at(52, 52, Gravity.BOTTOM | Gravity.END, 0, 0, 24, 42));
+        root.addView(thumb, at(50, 50, Gravity.BOTTOM | Gravity.START, 24, 0, 0, 43));
+        Icon flipIcon = new Icon(this, Icon.FLIP);
+        flipIcon.setBackground(circle(DARK));
+        flip = flipIcon;
+        root.addView(flip, at(50, 50, Gravity.BOTTOM | Gravity.END, 0, 0, 24, 43));
+
+        // Filtros en miniaturas sobre el disparador
+        styleName = text("", 13, Color.BLACK);
+        styleName.setBackground(rounded(Color.WHITE, 4));
+        styleName.setPadding(dp(8), dp(3), dp(8), dp(3));
+        styleName.setVisibility(View.GONE);
+        root.addView(styleName, at(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 188));
+        filterScroll = new HorizontalScrollView(this);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        filterScroll.setBackgroundColor(0xe6000000);
+        filterRow = new LinearLayout(this);
+        filterRow.setPadding(dp(12), dp(6), dp(12), dp(6));
+        filterScroll.addView(filterRow);
+        filterScroll.setVisibility(View.GONE);
+        root.addView(filterScroll, at(-1, 68, Gravity.BOTTOM, 0, 0, 0, 114));
 
         buildMenu(root);
         setContentView(root);
 
         flash.setOnClickListener(v -> nextFlash());
-        menuButton.setOnClickListener(v -> menu.setVisibility(
-                menu.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        chevron.setOnClickListener(v -> showMenu(menu.getVisibility() != View.VISIBLE));
+        filters.setOnClickListener(v -> showFilters(filterScroll.getVisibility() != View.VISIBLE));
         shutter.setOnClickListener(v -> press());
         flip.setOnClickListener(v -> {
-            if (busy || recording != null) return;
+            if (busy || recording != null || panorama != null) return;
             stopTimer();
+            showFilters(false);
             front = !front;
             startCamera();
         });
@@ -222,7 +266,7 @@ public class MainActivity extends ComponentActivity {
     private TextView text(String value, int size, int color) {
         TextView t = new TextView(this);
         t.setText(value);
-        t.setTextSize(size);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
         t.setTextColor(color);
         t.setGravity(Gravity.CENTER);
         t.setTypeface(Typeface.DEFAULT_BOLD);
@@ -259,22 +303,20 @@ public class MainActivity extends ComponentActivity {
     private void buildMenu(FrameLayout root) {
         menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackground(rounded(0xe6252528, 28));
-        menu.setPadding(dp(12), dp(12), dp(12), dp(12));
-        LinearLayout first = new LinearLayout(this), second = new LinearLayout(this);
-        flashItem = item(first, "Flash\nNo");
-        timerItem = item(first, "Timer\nNo");
-        ratioItem = item(first, "Formato\n4:3");
-        gridItem = item(second, "Cuadrícula\nNo");
-        styleItem = item(second, "Estilo\nNormal");
-        menu.addView(first);
-        menu.addView(second);
-        TextView label = text("Exposición", 12, Color.WHITE);
-        menu.addView(label);
+        menu.setBackgroundColor(Color.BLACK);
         exposure = new SeekBar(this);
+        exposure.setVisibility(View.GONE);
         menu.addView(exposure);
+        LinearLayout row = new LinearLayout(this);
+        flashItem = item(row, "Flash\nNo");
+        ratioItem = item(row, "4:3");
+        exposureItem = item(row, "±\nExp.");
+        timerItem = item(row, "Timer\nNo");
+        gridItem = item(row, "Rejilla\nNo");
+        styleItem = item(row, "Filtros");
+        menu.addView(row);
         menu.setVisibility(View.GONE);
-        root.addView(menu, at(-1, -2, Gravity.TOP, 16, 60, 16, 0));
+        root.addView(menu, at(-1, -2, Gravity.BOTTOM, 0, 0, 0, 114));
 
         flashItem.setOnClickListener(v -> nextFlash());
         timerItem.setOnClickListener(v -> {
@@ -282,23 +324,21 @@ public class MainActivity extends ComponentActivity {
             timerItem.setText("Timer\n" + (timer == 0 ? "No" : timer + " s"));
         });
         ratioItem.setOnClickListener(v -> {
-            if (busy || recording != null) return;
+            if (busy || recording != null || panorama != null) return;
             wide = !wide;
-            ratioItem.setText("Formato\n" + (wide ? "16:9" : "4:3"));
+            ratioItem.setText(wide ? "16:9" : "4:3");
             startCamera();
         });
         gridItem.setOnClickListener(v -> {
             boolean on = grid.getVisibility() != View.VISIBLE;
             grid.setVisibility(on ? View.VISIBLE : View.GONE);
-            gridItem.setText("Cuadrícula\n" + (on ? "Sí" : "No"));
+            gridItem.setText("Rejilla\n" + (on ? "Sí" : "No"));
         });
+        exposureItem.setOnClickListener(v -> exposure.setVisibility(
+                exposure.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
         styleItem.setOnClickListener(v -> {
-            if (mode == VIDEO) {
-                status.setText("Los estilos son solo para fotos");
-                return;
-            }
-            style = (style + 1) % STYLES.length;
-            applyStylePreview();
+            showMenu(false);
+            showFilters(true);
         });
         exposure.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -313,6 +353,78 @@ public class MainActivity extends ComponentActivity {
 
             @Override
             public void onStopTrackingTouch(SeekBar bar) { }
+        });
+    }
+
+    private void showMenu(boolean show) {
+        if (show) showFilters(false);
+        menu.setVisibility(show ? View.VISIBLE : View.GONE);
+        chevron.state(show, false);
+    }
+
+    private void showFilters(boolean show) {
+        if (show && (mode != PHOTO && mode != PORTRAIT)) return;
+        if (show) {
+            showMenu(false);
+            Bitmap frame = preview.getBitmap();
+            if (frame == null) return;
+            int side = Math.min(frame.getWidth(), frame.getHeight());
+            Bitmap square = Bitmap.createScaledBitmap(Bitmap.createBitmap(frame,
+                    (frame.getWidth() - side) / 2, (frame.getHeight() - side) / 2, side, side),
+                    dp(56), dp(56), true);
+            filterRow.removeAllViews();
+            for (int i = 0; i < STYLES.length; i++) {
+                final int k = i;
+                ImageView v = new ImageView(this);
+                v.setImageBitmap(square);
+                v.setColorFilter(new ColorMatrixColorFilter(styleMatrix(i)));
+                v.setPadding(dp(2), dp(2), dp(2), dp(2));
+                v.setBackgroundColor(i == style ? Color.WHITE : Color.TRANSPARENT);
+                v.setOnClickListener(x -> {
+                    style = k;
+                    applyStylePreview();
+                    for (int j = 0; j < filterRow.getChildCount(); j++)
+                        filterRow.getChildAt(j).setBackgroundColor(j == k ? Color.WHITE : Color.TRANSPARENT);
+                    styleName.setText(STYLES[k]);
+                });
+                filterRow.addView(v, new LinearLayout.LayoutParams(dp(56), dp(56)));
+            }
+            styleName.setText(STYLES[style]);
+        }
+        filterScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+        styleName.setVisibility(show ? View.VISIBLE : View.GONE);
+        zoomRow.setVisibility(show ? View.GONE : View.VISIBLE);
+    }
+
+    private void dragZoom(View pill, float value) {
+        final float[] start = new float[2];
+        final boolean[] dragging = new boolean[1];
+        pill.setOnTouchListener((v, e) -> {
+            if (camera == null) return true;
+            ZoomState z = camera.getCameraInfo().getZoomState().getValue();
+            if (z == null) return true;
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                start[0] = e.getRawX();
+                start[1] = z.getZoomRatio();
+                dragging[0] = false;
+            } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                float moved = start[0] - e.getRawX();
+                if (Math.abs(moved) > dp(8) && !dragging[0]) {
+                    dragging[0] = true;
+                    wheel.setVisibility(View.VISIBLE);
+                }
+                if (dragging[0]) {
+                    float max = Math.min(8, z.getMaxZoomRatio());
+                    float r = Math.max(z.getMinZoomRatio(), Math.min(max,
+                            start[1] * (float) Math.exp(moved / dp(150))));
+                    zoom(r);
+                    wheel.set(r, z.getMinZoomRatio(), max);
+                }
+            } else {
+                if (!dragging[0] && e.getAction() == MotionEvent.ACTION_UP) zoom(value);
+                wheel.setVisibility(View.GONE);
+            }
+            return true;
         });
     }
 
@@ -345,42 +457,63 @@ public class MainActivity extends ComponentActivity {
         String name = flashMode == ImageCapture.FLASH_MODE_ON ? "Sí"
                 : flashMode == ImageCapture.FLASH_MODE_AUTO ? "Auto" : "No";
         flashItem.setText("Flash\n" + name);
-        flash.setTextColor(flashMode == ImageCapture.FLASH_MODE_OFF ? Color.WHITE : YELLOW);
+        flash.state(flashMode == ImageCapture.FLASH_MODE_ON, flashMode == ImageCapture.FLASH_MODE_OFF);
         if (capture != null) capture.setFlashMode(flashMode);
         torch(recording != null);
     }
 
-    private ColorMatrix styleMatrix() {
+    private ColorMatrix styleMatrix(int k) {
+        // saturación, contraste y tono cálido/frío de cada filtro
+        float[][] f = {{1, 1, 0}, {1.35f, 1.08f, 0}, {1.3f, 1.08f, 0.08f}, {1.3f, 1.08f, -0.08f},
+                {0.85f, 1.3f, 0}, {0.85f, 1.3f, 0.09f}, {0.85f, 1.3f, -0.09f},
+                {0, 1, 0}, {0, 0.85f, 0}, {0, 1.45f, 0}};
         ColorMatrix m = new ColorMatrix();
-        if (style == 1) m.setSaturation(1.35f);
-        if (style == 2) m.setScale(1.08f, 1.0f, 0.9f, 1);
-        if (style == 3) m.setScale(0.92f, 1.0f, 1.08f, 1);
-        if (style == 4) m.setSaturation(0);
+        m.setSaturation(f[k][0]);
+        float c = f[k][1], t = 128 * (1 - c), warm = f[k][2];
+        m.postConcat(new ColorMatrix(new float[]{
+                c * (1 + warm), 0, 0, 0, t,
+                0, c, 0, 0, t,
+                0, 0, c * (1 - warm), 0, t,
+                0, 0, 0, 1, 0}));
         return m;
     }
 
     private void applyStylePreview() {
-        int shown = mode == VIDEO ? 0 : style;
-        styleItem.setText("Estilo\n" + STYLES[shown]);
+        int shown = mode == PHOTO || mode == PORTRAIT ? style : 0;
         Paint paint = new Paint();
-        if (shown != 0) paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix()));
+        if (shown != 0) paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix(shown)));
         preview.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+        filters.state(shown != 0, false);
+    }
+
+    private boolean isVideo() {
+        return mode <= VIDEO;
     }
 
     private void highlightMode() {
-        for (int i = 0; i < 3; i++) modes[i].setTextColor(i == mode ? YELLOW : Color.WHITE);
-        modeRow.animate().translationX(dp(86) * (1 - mode)).setDuration(200);
+        for (int i = 0; i < NAMES.length; i++) modes[i].setTextColor(i == mode ? YELLOW : Color.WHITE);
+        View m = modes[mode];
+        modeScroll.smoothScrollTo(m.getLeft() + m.getWidth() / 2 - modeScroll.getWidth() / 2, 0);
     }
 
     private void setMode(int value) {
-        if (busy || recording != null || value == mode) return;
+        if (busy || recording != null || panorama != null || value == mode) return;
         stopTimer();
+        showMenu(false);
+        showFilters(false);
         mode = value;
         highlightMode();
         applyStylePreview();
-        menu.setVisibility(View.GONE);
-        core.setColor(mode == VIDEO ? Color.RED : Color.WHITE);
-        status.setText(mode == PORTRAIT ? "Enfoca a una persona" : "");
+        core.setColor(isVideo() ? Color.RED : Color.WHITE);
+        chevron.setVisibility(isVideo() ? View.GONE : View.VISIBLE);
+        filters.setVisibility(mode == PHOTO || mode == PORTRAIT ? View.VISIBLE : View.GONE);
+        clock.setVisibility(isVideo() ? View.VISIBLE : View.GONE);
+        clock.setText("00:00:00");
+        quality.setVisibility(isVideo() ? View.VISIBLE : View.GONE);
+        quality.setText(lowEnd ? "SD · 30" : "HD · 30");
+        status.setText(mode == PORTRAIT ? "Enfoca a una persona"
+                : mode == PANO ? "Toca y gira despacio hacia la derecha"
+                : mode == SLOW ? "Velocidad 0,5× sin sonido" : mode == TIMELAPSE ? "Velocidad 8×" : "");
         if (mode == VIDEO && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO);
@@ -406,7 +539,8 @@ public class MainActivity extends ComponentActivity {
 
             @Override
             public boolean onSingleTapUp(MotionEvent e) {
-                if (menu.getVisibility() == View.VISIBLE) menu.setVisibility(View.GONE);
+                if (menu.getVisibility() == View.VISIBLE) showMenu(false);
+                else if (filterScroll.getVisibility() == View.VISIBLE) showFilters(false);
                 else focus(e.getX(), e.getY());
                 return true;
             }
@@ -414,7 +548,7 @@ public class MainActivity extends ComponentActivity {
             @Override
             public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
                 if (pinch.isInProgress() || Math.abs(vx) < Math.abs(vy) || Math.abs(vx) < dp(300)) return false;
-                setMode(Math.max(VIDEO, Math.min(PORTRAIT, mode + (vx < 0 ? 1 : -1))));
+                setMode(Math.max(TIMELAPSE, Math.min(PANO, mode + (vx < 0 ? 1 : -1))));
                 return true;
             }
         });
@@ -440,8 +574,10 @@ public class MainActivity extends ComponentActivity {
 
     private void press() {
         shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        menu.setVisibility(View.GONE);
-        if (seconds > 0) stopTimer();
+        showMenu(false);
+        showFilters(false);
+        if (panorama != null) finishPanorama();
+        else if (seconds > 0) stopTimer();
         else if (recording != null) toggleVideo();
         else if (timer > 0 && !busy) {
             seconds = timer;
@@ -450,7 +586,8 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void shoot() {
-        if (mode == VIDEO) toggleVideo();
+        if (isVideo()) toggleVideo();
+        else if (mode == PANO) startPanorama();
         else takePhoto();
     }
 
@@ -476,6 +613,7 @@ public class MainActivity extends ComponentActivity {
     @Override
     protected void onPause() {
         stopTimer();
+        if (panorama != null) finishPanorama();
         super.onPause();
     }
 
@@ -496,6 +634,9 @@ public class MainActivity extends ComponentActivity {
         camera.getCameraControl().setZoomRatio(r);
         int active = r < 1 ? 0 : r < 2 ? 1 : 2;
         for (int i = 0; i < 3; i++) zoomPills[i].setTextColor(i == active ? YELLOW : Color.WHITE);
+        zoomPills[active].setText(ZoomWheel.label(r) + "×");
+        for (int i = 0; i < 3; i++)
+            if (i != active) zoomPills[i].setText(i == 0 ? "0,5" : i == 1 ? "1" : "2");
         zoomPills[0].setVisibility(z.getMinZoomRatio() < 1 ? View.VISIBLE : View.GONE);
     }
 
@@ -515,9 +656,9 @@ public class MainActivity extends ComponentActivity {
                 capture = null;
                 video = null;
                 // Solo se activa lo que el modo necesita, para celulares modestos
-                if (mode == VIDEO) {
+                if (isVideo()) {
                     Recorder recorder = new Recorder.Builder().setQualitySelector(QualitySelector.from(
-                            lowEnd ? Quality.SD : Quality.FHD,
+                            lowEnd ? Quality.SD : Quality.HD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build();
                     video = VideoCapture.withOutput(recorder);
                     camera = provider.bindToLifecycle(this, lens, p, video);
@@ -625,8 +766,10 @@ public class MainActivity extends ComponentActivity {
         MediaStoreOutputOptions out = new MediaStoreOutputOptions.Builder(getContentResolver(),
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI).setContentValues(values).build();
         PendingRecording pending = video.getOutput().prepareRecording(this, out);
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        if (mode == VIDEO && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED)
             pending.withAudioEnabled();
+        final int recorded = mode;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         core.setCornerRadius(dp(8));
         core.setShape(GradientDrawable.RECTANGLE);
@@ -634,15 +777,18 @@ public class MainActivity extends ComponentActivity {
         recording = pending.start(getMainExecutor(), event -> {
             if (event instanceof VideoRecordEvent.Status) {
                 long sec = event.getRecordingStats().getRecordedDurationNanos() / 1_000_000_000L;
-                status.setText(String.format(Locale.US, "● %02d:%02d", sec / 60, sec % 60));
+                clock.setText(String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, sec / 60 % 60, sec % 60));
+                clock.setBackground(rounded(Color.RED, 4));
             } else if (event instanceof VideoRecordEvent.Finalize) {
                 VideoRecordEvent.Finalize end = (VideoRecordEvent.Finalize) event;
                 recording = null;
+                clock.setBackground(null);
                 core.setShape(GradientDrawable.OVAL);
                 torch(false);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 Uri uri = end.getOutputResults().getOutputUri();
                 if (Uri.EMPTY.equals(uri)) status.setText("No se guardó el video");
+                else if (recorded != VIDEO) changeSpeed(uri, recorded == SLOW ? 0.5f : 8f);
                 else {
                     status.setText("Video guardado");
                     saved(uri, "video/*");
@@ -665,7 +811,7 @@ public class MainActivity extends ComponentActivity {
         if (style == 0) return in;
         Bitmap out = Bitmap.createBitmap(in.getWidth(), in.getHeight(), Bitmap.Config.ARGB_8888);
         Paint paint = new Paint();
-        paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix()));
+        paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix(style)));
         new Canvas(out).drawBitmap(in, 0, 0, paint);
         return out;
     }
@@ -688,6 +834,83 @@ public class MainActivity extends ComponentActivity {
                 finishPortrait(result);
             });
         }).start();
+    }
+
+    private void changeSpeed(Uri source, float speed) {
+        setBusy(true);
+        status.setText("Procesando video...");
+        File temp = new File(getCacheDir(), "velocidad.mp4");
+        temp.delete();
+        Speed.change(this, source, speed, temp, ok -> new Thread(() -> {
+            Uri result = null;
+            if (ok) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Video.Media.DISPLAY_NAME, "video_" + System.currentTimeMillis() + ".mp4");
+                v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                v.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CamaraIA");
+                result = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                try (OutputStream o = getContentResolver().openOutputStream(result);
+                     InputStream in = new FileInputStream(temp)) {
+                    byte[] buffer = new byte[65536];
+                    for (int n; (n = in.read(buffer)) > 0; ) o.write(buffer, 0, n);
+                    getContentResolver().delete(source, null, null);
+                } catch (Exception e) {
+                    getContentResolver().delete(result, null, null);
+                    result = null;
+                }
+            }
+            temp.delete();
+            Uri done = result;
+            runOnUiThread(() -> {
+                saved(done != null ? done : source, "video/*");
+                finishPortrait(done != null ? "Video guardado" : "Se guardó a velocidad normal");
+            });
+        }).start());
+    }
+
+    private void startPanorama() {
+        if (busy) return;
+        panorama = new Panorama();
+        core.setShape(GradientDrawable.RECTANGLE);
+        core.setCornerRadius(dp(8));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        status.setText("Gira despacio → y toca para terminar");
+        grabFrame();
+    }
+
+    private void grabFrame() {
+        if (panorama == null) return;
+        Bitmap frame = preview.getBitmap();
+        if (frame != null) {
+            // Tamaño reducido para no agotar la memoria
+            float k = Math.min(1f, 960f / frame.getHeight());
+            frame = Bitmap.createScaledBitmap(frame, (int) (frame.getWidth() * k),
+                    (int) (frame.getHeight() * k), true);
+            if (!panorama.add(frame)) {
+                finishPanorama();
+                return;
+            }
+        }
+        preview.postDelayed(this::grabFrame, 200);
+    }
+
+    private void finishPanorama() {
+        Bitmap out = panorama.result();
+        panorama = null;
+        core.setShape(GradientDrawable.OVAL);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (out == null) return;
+        try {
+            Uri uri = getContentResolver().insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues("panoramica"));
+            try (OutputStream o = getContentResolver().openOutputStream(uri)) {
+                out.compress(Bitmap.CompressFormat.JPEG, 95, o);
+            }
+            saved(uri, "image/*");
+            status.setText("Panorámica guardada");
+        } catch (Exception e) {
+            status.setText("No pude guardar la panorámica");
+        }
     }
 
     private void blurBackground(Uri uri) {
