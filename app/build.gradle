@@ -7,7 +7,7 @@ android {
         minSdk 29
         targetSdk 34
         versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
-        versionName '0.8'
+        versionName '0.9'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
     }
     // Firma fija: la llave llega desde los secretos de GitHub, nunca se guarda en el repositorio

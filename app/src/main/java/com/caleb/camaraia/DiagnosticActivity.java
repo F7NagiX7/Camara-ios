@@ -37,6 +37,10 @@ public class DiagnosticActivity extends ComponentActivity {
         share.setText("Compartir");
         buttons.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         buttons.addView(share, new LinearLayout.LayoutParams(0, -2, 1));
+        Button lab = new Button(this);
+        lab.setText("Laboratorio");
+        lab.setOnClickListener(v -> startActivity(new Intent(this, LabActivity.class)));
+        buttons.addView(lab, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(buttons);
         view = new TextView(this);
         view.setTextIsSelectable(true);
