@@ -9,7 +9,20 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
+      - name: Preparar firma
+        env:
+          FIRMA_BASE64: ${{ secrets.FIRMA_BASE64 }}
+          FIRMA_CLAVE: ${{ secrets.FIRMA_CLAVE }}
+        run: |
+          if [ -n "$FIRMA_BASE64" ]; then
+            echo "$FIRMA_BASE64" | base64 -d > "$RUNNER_TEMP/camara.jks"
+            echo "FIRMA_ARCHIVO=$RUNNER_TEMP/camara.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Sin secretos de firma: este APK usa una llave temporal"
+          fi
       - run: gradle assembleDebug
+        env:
+          FIRMA_CLAVE: ${{ secrets.FIRMA_CLAVE }}
       - uses: actions/upload-artifact@v4
         with:
           name: CamaraIA-apk

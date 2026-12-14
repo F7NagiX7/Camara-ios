@@ -7,11 +7,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Color;
-import android.graphics.ImageDecoder;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -19,7 +17,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.MediaStore;
 import android.util.Size;
 import android.util.TypedValue;
 import android.view.GestureDetector;
@@ -28,6 +25,8 @@ import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.ScaleGestureDetector;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -80,9 +79,6 @@ public class MainActivity extends ComponentActivity {
 
     private static final int GLASS = 0x66000000;
     private static final int DARK = 0xff1c1c1e;
-    private static final String[] STYLES = {"ORIGINAL", "VÍVIDO", "VÍVIDO CÁLIDO", "VÍVIDO FRÍO",
-            "DRAMÁTICO", "DRAMÁTICO CÁLIDO", "DRAMÁTICO FRÍO", "MONO", "PLATA", "NOIR"};
-
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final TextView[] modes = new TextView[NAMES.length];
     private final TextView[] zoomPills = new TextView[4];
@@ -112,6 +108,8 @@ public class MainActivity extends ComponentActivity {
     private int mode = PHOTO, timer, style, seconds;
     private boolean lowEnd, busy, front, wide;
     private int flashMode = ImageCapture.FLASH_MODE_OFF;
+    private int rotation = Surface.ROTATION_0;
+    private OrientationEventListener orientation;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -270,6 +268,25 @@ public class MainActivity extends ComponentActivity {
 
         flash.setOnClickListener(v -> nextFlash());
         chevron.setOnClickListener(v -> showMenu(menu.getVisibility() != View.VISIBLE));
+        chevron.setOnLongClickListener(v -> {
+            if (!busy && recording == null && panorama == null)
+                startActivity(new Intent(this, DiagnosticActivity.class));
+            return true;
+        });
+        orientation = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int degrees) {
+                if (degrees == ORIENTATION_UNKNOWN) return;
+                // Margen para que no salte entre posiciones cerca de la diagonal
+                int[] center = {0, 270, 180, 90};
+                int distance = Math.abs(degrees - center[rotation]);
+                if (Math.min(distance, 360 - distance) <= 60) return;
+                rotation = degrees >= 45 && degrees < 135 ? Surface.ROTATION_270
+                        : degrees >= 135 && degrees < 225 ? Surface.ROTATION_180
+                        : degrees >= 225 && degrees < 315 ? Surface.ROTATION_90 : Surface.ROTATION_0;
+                applyRotation();
+            }
+        };
         live.setOnClickListener(v -> toggleLive());
         shutter.setOnClickListener(v -> press());
         flip.setOnClickListener(v -> {
@@ -312,19 +329,6 @@ public class MainActivity extends ComponentActivity {
         d.setColor(color);
         d.setCornerRadius(dp(radius));
         return d;
-    }
-
-    private FrameLayout.LayoutParams placed(int size, int side) {
-        return new FrameLayout.LayoutParams(dp(size), dp(size), side | Gravity.CENTER_VERTICAL);
-    }
-
-    private TextView zoomButton(LinearLayout row, String value) {
-        TextView t = text(value, 13, value.startsWith("1") ? YELLOW : Color.WHITE);
-        t.setBackground(circle(0x99000000));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(40), dp(40));
-        p.setMargins(dp(4), 0, dp(4), 0);
-        row.addView(t, p);
-        return t;
     }
 
     private void buildMenu(FrameLayout root) {
@@ -416,12 +420,13 @@ public class MainActivity extends ComponentActivity {
     private void snapshot() {
         if (capture == null) return;
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(
-                getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                imageValues("foto")).build();
+                getContentResolver(), MediaSaver.IMAGES,
+                MediaSaver.image("foto")).build();
         capture.takePicture(options, getMainExecutor(), new ImageCapture.OnImageSavedCallback() {
             @Override
             public void onImageSaved(ImageCapture.OutputFileResults results) {
                 status.setText("Foto guardada");
+                saved(results.getSavedUri(), "image/*");
             }
 
             @Override
@@ -462,11 +467,11 @@ public class MainActivity extends ComponentActivity {
                     (frame.getWidth() - side) / 2, (frame.getHeight() - side) / 2, side, side),
                     dp(56), dp(56), true);
             filterRow.removeAllViews();
-            for (int i = 0; i < STYLES.length; i++) {
+            for (int i = 0; i < Styles.NAMES.length; i++) {
                 final int k = i;
                 ImageView v = new ImageView(this);
                 v.setImageBitmap(square);
-                v.setColorFilter(new ColorMatrixColorFilter(styleMatrix(i)));
+                v.setColorFilter(new ColorMatrixColorFilter(Styles.matrix(i)));
                 v.setPadding(dp(2), dp(2), dp(2), dp(2));
                 v.setBackgroundColor(i == style ? Color.WHITE : Color.TRANSPARENT);
                 v.setOnClickListener(x -> {
@@ -474,11 +479,11 @@ public class MainActivity extends ComponentActivity {
                     applyStylePreview();
                     for (int j = 0; j < filterRow.getChildCount(); j++)
                         filterRow.getChildAt(j).setBackgroundColor(j == k ? Color.WHITE : Color.TRANSPARENT);
-                    styleName.setText(STYLES[k]);
+                    styleName.setText(Styles.NAMES[k]);
                 });
                 filterRow.addView(v, new LinearLayout.LayoutParams(dp(56), dp(56)));
             }
-            styleName.setText(STYLES[style]);
+            styleName.setText(Styles.NAMES[style]);
         }
         filterScroll.setVisibility(show ? View.VISIBLE : View.GONE);
         styleName.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -517,12 +522,6 @@ public class MainActivity extends ComponentActivity {
         });
     }
 
-    private GradientDrawable glass(int radius) {
-        GradientDrawable d = rounded(GLASS, radius);
-        d.setStroke(1, 0x55ffffff);
-        return d;
-    }
-
     private FrameLayout.LayoutParams at(int w, int h, int gravity, int l, int t, int r, int b) {
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
                 w < 0 ? w : dp(w), h < 0 ? h : dp(h), gravity);
@@ -540,27 +539,9 @@ public class MainActivity extends ComponentActivity {
         torch(recording != null);
     }
 
-    private ColorMatrix styleMatrix(int k) {
-        // saturación, contraste y tono cálido/frío de cada filtro
-        float[][] f = {{1, 1, 0}, {1.35f, 1.08f, 0}, {1.3f, 1.08f, 0.08f}, {1.3f, 1.08f, -0.08f},
-                {0.85f, 1.3f, 0}, {0.85f, 1.3f, 0.09f}, {0.85f, 1.3f, -0.09f},
-                {0, 1, 0}, {0, 0.85f, 0}, {0, 1.45f, 0}};
-        ColorMatrix m = new ColorMatrix();
-        m.setSaturation(f[k][0]);
-        float c = f[k][1], t = 128 * (1 - c), warm = f[k][2];
-        m.postConcat(new ColorMatrix(new float[]{
-                c * (1 + warm), 0, 0, 0, t,
-                0, c, 0, 0, t,
-                0, 0, c * (1 - warm), 0, t,
-                0, 0, 0, 1, 0}));
-        return m;
-    }
-
     private void applyStylePreview() {
         int shown = mode == PHOTO || mode == PORTRAIT ? style : 0;
-        Paint paint = new Paint();
-        if (shown != 0) paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix(shown)));
-        preview.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+        preview.setLayerType(View.LAYER_TYPE_HARDWARE, Styles.paint(shown));
     }
 
     private boolean isVideo() {
@@ -687,8 +668,20 @@ public class MainActivity extends ComponentActivity {
         countdown.setText("");
     }
 
+    private void applyRotation() {
+        if (capture != null) capture.setTargetRotation(rotation);
+        if (video != null && recording == null) video.setTargetRotation(rotation);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (orientation.canDetectOrientation()) orientation.enable();
+    }
+
     @Override
     protected void onPause() {
+        orientation.disable();
         stopTimer();
         if (panorama != null) finishPanorama();
         super.onPause();
@@ -766,6 +759,7 @@ public class MainActivity extends ComponentActivity {
                         }
                     } else camera = provider.bindToLifecycle(this, lens, p, capture);
                 }
+                applyRotation();
                 zoom(1f);
                 ExposureState state = camera.getCameraInfo().getExposureState();
                 exposure.setEnabled(state.isExposureCompensationSupported());
@@ -779,14 +773,6 @@ public class MainActivity extends ComponentActivity {
         }, getMainExecutor());
     }
 
-    private ContentValues imageValues(String name) {
-        ContentValues v = new ContentValues();
-        v.put(MediaStore.Images.Media.DISPLAY_NAME, name + "_" + System.currentTimeMillis() + ".jpg");
-        v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-        v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CamaraIA");
-        return v;
-    }
-
     private void takePhoto() {
         if (busy) return;
         if (capture == null) {
@@ -798,8 +784,8 @@ public class MainActivity extends ComponentActivity {
         preview.animate().alpha(0.2f).setDuration(60)
                 .withEndAction(() -> preview.animate().alpha(1f).setDuration(120));
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(
-                getContentResolver(), MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                imageValues("foto")).build();
+                getContentResolver(), MediaSaver.IMAGES,
+                MediaSaver.image("foto")).build();
         capture.takePicture(options, getMainExecutor(), new ImageCapture.OnImageSavedCallback() {
             @Override
             public void onImageSaved(ImageCapture.OutputFileResults results) {
@@ -808,7 +794,7 @@ public class MainActivity extends ComponentActivity {
                 saved(uri, "image/*");
                 if (uri == null) return;
                 if (mode == PORTRAIT) blurBackground(uri);
-                else if (style != 0) applyStyle(uri);
+                else if (style != 0) saveStyled(uri, style);
             }
 
             @Override
@@ -821,12 +807,9 @@ public class MainActivity extends ComponentActivity {
 
     private void recordLive() {
         if (liveClip != null) return;
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Video.Media.DISPLAY_NAME, "live_" + System.currentTimeMillis() + ".mp4");
-        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CamaraIA");
+        ContentValues values = MediaSaver.video("live");
         Recording clip = video.getOutput().prepareRecording(this, new MediaStoreOutputOptions.Builder(
-                getContentResolver(), MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                getContentResolver(), MediaSaver.VIDEOS)
                 .setContentValues(values).build()).start(getMainExecutor(), event -> {
             if (event instanceof VideoRecordEvent.Finalize) liveClip = null;
         });
@@ -872,12 +855,9 @@ public class MainActivity extends ComponentActivity {
             return;
         }
         if (video == null || busy) return;
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Video.Media.DISPLAY_NAME, "video_" + System.currentTimeMillis() + ".mp4");
-        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CamaraIA");
+        ContentValues values = MediaSaver.video("video");
         MediaStoreOutputOptions out = new MediaStoreOutputOptions.Builder(getContentResolver(),
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI).setContentValues(values).build();
+                MediaSaver.VIDEOS).setContentValues(values).build();
         PendingRecording pending = video.getOutput().prepareRecording(this, out);
         if (mode == VIDEO && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED)
@@ -912,41 +892,31 @@ public class MainActivity extends ComponentActivity {
         });
     }
 
-    private Bitmap decode(Uri uri, int max) throws java.io.IOException {
-        return ImageDecoder.decodeBitmap(
-                ImageDecoder.createSource(getContentResolver(), uri), (decoder, info, src) -> {
-                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
-                    float s = Math.min(1f, max / (float) Math.max(w, h));
-                    decoder.setTargetSize(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)));
-                });
-    }
-
-    private Bitmap styled(Bitmap in) {
-        if (style == 0) return in;
-        Bitmap out = Bitmap.createBitmap(in.getWidth(), in.getHeight(), Bitmap.Config.ARGB_8888);
-        Paint paint = new Paint();
-        paint.setColorFilter(new ColorMatrixColorFilter(styleMatrix(style)));
-        new Canvas(out).drawBitmap(in, 0, 0, paint);
-        return out;
-    }
-
-    private void applyStyle(Uri uri) {
+    /** El original queda intacto; el estilo se guarda como una foto aparte. */
+    private void saveStyled(Uri original, int chosen) {
         setBusy(true);
+        status.setText("Aplicando estilo...");
         new Thread(() -> {
-            String message = "";
-            try {
-                Bitmap out = styled(decode(uri, lowEnd ? 2560 : 4096));
-                try (OutputStream o = getContentResolver().openOutputStream(uri, "wt")) {
-                    out.compress(Bitmap.CompressFormat.JPEG, 95, o);
+            Uri result = null;
+            // Resolución completa; solo se reduce si no alcanza la memoria
+            for (int max = 16384; max >= 2048 && result == null; max /= 2) {
+                Bitmap image = null;
+                try {
+                    image = PhotoProcessor.decode(getContentResolver(), original, max);
+                    PhotoProcessor.applyStyle(image, chosen);
+                    result = MediaSaver.saveJpeg(getContentResolver(), image, "estilo", original);
+                } catch (OutOfMemoryError e) {
+                    // se reintenta con un límite menor
+                } catch (Exception e) {
+                    break;
+                } finally {
+                    if (image != null) image.recycle();
                 }
-            } catch (Throwable t) {
-                message = "No pude aplicar el estilo";
             }
-            String result = message;
+            Uri done = result;
             runOnUiThread(() -> {
-                saved(uri, "image/*");
-                finishPortrait(result);
+                if (done != null) saved(done, "image/*");
+                finishPortrait(done != null ? "" : "No pude aplicar el estilo");
             });
         }).start();
     }
@@ -959,11 +929,8 @@ public class MainActivity extends ComponentActivity {
         Speed.change(this, source, speed, temp, ok -> new Thread(() -> {
             Uri result = null;
             if (ok) {
-                ContentValues v = new ContentValues();
-                v.put(MediaStore.Video.Media.DISPLAY_NAME, "video_" + System.currentTimeMillis() + ".mp4");
-                v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-                v.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CamaraIA");
-                result = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                ContentValues v = MediaSaver.video("video");
+                result = getContentResolver().insert(MediaSaver.VIDEOS, v);
                 try (OutputStream o = getContentResolver().openOutputStream(result);
                      InputStream in = new FileInputStream(temp)) {
                     byte[] buffer = new byte[65536];
@@ -1016,11 +983,7 @@ public class MainActivity extends ComponentActivity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (out == null) return;
         try {
-            Uri uri = getContentResolver().insert(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues("panoramica"));
-            try (OutputStream o = getContentResolver().openOutputStream(uri)) {
-                out.compress(Bitmap.CompressFormat.JPEG, 95, o);
-            }
+            Uri uri = MediaSaver.saveJpeg(getContentResolver(), out, "panoramica", null);
             saved(uri, "image/*");
             status.setText("Panorámica guardada");
         } catch (Exception e) {
@@ -1031,25 +994,39 @@ public class MainActivity extends ComponentActivity {
     private void blurBackground(Uri uri) {
         setBusy(true);
         status.setText("Aplicando retrato...");
-        final int max = lowEnd ? 1280 : 2048;
-        final Bitmap input;
-        try {
-            input = styled(decode(uri, max));
-        } catch (Exception e) {
-            finishPortrait("No pude aplicar el retrato");
-            return;
-        }
+        final int chosen = style;
+        new Thread(() -> {
+            Bitmap input = null;
+            for (int max = lowEnd ? 3264 : 4096; max >= 1024 && input == null; max /= 2) {
+                try {
+                    input = PhotoProcessor.decode(getContentResolver(), uri, max);
+                    PhotoProcessor.applyStyle(input, chosen);
+                } catch (OutOfMemoryError e) {
+                    input = null;
+                } catch (Exception e) {
+                    break;
+                }
+            }
+            Bitmap full = input;
+            runOnUiThread(() -> {
+                if (full == null) finishPortrait("No pude aplicar el retrato");
+                else segment(full, uri);
+            });
+        }).start();
+    }
+
+    private void segment(Bitmap input, Uri original) {
+        // La máscara se calcula sobre una copia pequeña y se amplía al aplicar
+        float k = Math.min(1f, 1024f / Math.max(input.getWidth(), input.getHeight()));
+        Bitmap small = Bitmap.createScaledBitmap(input, Math.round(input.getWidth() * k),
+                Math.round(input.getHeight() * k), true);
         Segmenter segmenter = Segmentation.getClient(new SelfieSegmenterOptions.Builder()
                 .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build());
-        segmenter.process(InputImage.fromBitmap(input, 0))
+        segmenter.process(InputImage.fromBitmap(small, 0))
                 .addOnSuccessListener(mask -> new Thread(() -> {
                     try {
                         Bitmap out = Portrait.apply(input, mask);
-                        Uri result = getContentResolver().insert(
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues("retrato"));
-                        try (OutputStream o = getContentResolver().openOutputStream(result)) {
-                            out.compress(Bitmap.CompressFormat.JPEG, 95, o);
-                        }
+                        Uri result = MediaSaver.saveJpeg(getContentResolver(), out, "retrato", original);
                         runOnUiThread(() -> {
                             saved(result, "image/*");
                             finishPortrait("Retrato guardado");
